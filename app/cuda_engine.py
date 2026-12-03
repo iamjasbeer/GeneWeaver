@@ -1,10 +1,29 @@
 import numpy as np
-from numba import cuda
+
+from app.cpu_engine import find_candidates as find_candidates_cpu
+
+try:
+    from numba import cuda
+    _CUDA_IMPORT_ERROR = None
+except Exception as exc:
+    cuda = None
+    _CUDA_IMPORT_ERROR = exc
 
 
-@cuda.jit
-def scan_kernel(sequence, guide, output, guide_length,
-                sequence_length, max_mismatches):
+def is_cuda_available() -> bool:
+    """
+    Return True when Numba CUDA is available and a CUDA GPU is detected.
+    """
+    if cuda is None:
+        return False
+    try:
+        return bool(cuda.is_available())
+    except Exception:
+        return False
+
+
+def _scan_kernel_impl(sequence, guide, output, guide_length,
+                      sequence_length, max_mismatches):
 
     # Each GPU thread handles one starting position
     start = cuda.grid(1)
@@ -15,7 +34,7 @@ def scan_kernel(sequence, guide, output, guide_length,
 
     mismatches = 0
 
- # Compare the guide with this genome window
+    # Compare the guide with this genome window
     for i in range(guide_length):
         if sequence[start + i] != guide[i]:
             mismatches += 1
@@ -24,7 +43,7 @@ def scan_kernel(sequence, guide, output, guide_length,
                 break
 
     # Default: this position is not a candidate
-    output[start] = 255
+    output[start] = -1
 
     # Check mismatch limit and PAM
     if mismatches <= max_mismatches:
@@ -50,6 +69,9 @@ def scan_kernel(sequence, guide, output, guide_length,
             output[start] = mismatches
 
 
+scan_kernel = cuda.jit(_scan_kernel_impl) if cuda is not None else None
+
+
 def find_candidates_cuda(sequence, guide, max_mismatches=2):
     """
     GPU-based CRISPR candidate scanner.
@@ -65,7 +87,13 @@ def find_candidates_cuda(sequence, guide, max_mismatches=2):
     if max_mismatches < 0:
         raise ValueError("Maximum mismatches cannot be negative")
 
-    if not cuda.is_available():
+    if cuda is None:
+        raise RuntimeError(
+            f"CUDA GPU is not available ({_CUDA_IMPORT_ERROR}). "
+            "Check NVIDIA GPU, CUDA Toolkit, and drivers."
+        )
+
+    if not is_cuda_available():
         raise RuntimeError(
             "CUDA GPU is not available. Check NVIDIA GPU and drivers."
         )
@@ -94,10 +122,10 @@ def find_candidates_cuda(sequence, guide, max_mismatches=2):
     d_sequence = cuda.to_device(sequence_array)
     d_guide = cuda.to_device(guide_array)
 
-    # Allocate GPU output array
+    # Allocate GPU output array (-1 sentinel avoids uint8 overflow/collisions)
     d_output = cuda.device_array(
         n_windows,
-        dtype=np.uint8
+        dtype=np.int32
     )
 
     threads_per_block = 128
@@ -124,7 +152,7 @@ def find_candidates_cuda(sequence, guide, max_mismatches=2):
     candidates = []
 
     for start, mismatches in enumerate(mismatch_results):
-        if mismatches == 255:
+        if mismatches < 0:
             continue
 
         end = start + guide_length
@@ -141,3 +169,14 @@ def find_candidates_cuda(sequence, guide, max_mismatches=2):
         })
 
     return candidates
+
+
+def find_candidates_auto(sequence, guide, max_mismatches=2):
+    """
+    Run CRISPR candidate scanning on an NVIDIA CUDA GPU when available,
+    falling back to the CPU engine otherwise.
+    """
+    if is_cuda_available():
+        return find_candidates_cuda(sequence, guide, max_mismatches)
+    return find_candidates_cpu(sequence, guide, max_mismatches)
+

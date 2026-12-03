@@ -1,6 +1,6 @@
 
 from Bio import SeqIO
-from app.dna import normalize_dna
+from app.dna import normalize_sequence
 
 
 def parse_fasta(file_path):
@@ -18,7 +18,7 @@ def parse_fasta(file_path):
 
     for record in SeqIO.parse(file_path, "fasta"):
 
-        sequence = normalize_dna(str(record.seq))
+        sequence = normalize_sequence(str(record.seq))
 
         sequences.append({
             "id": record.id,

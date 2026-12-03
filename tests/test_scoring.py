@@ -1,4 +1,8 @@
 import pytest
+
+from app.scoring import count_mismatches
+
+
 def test_count_mismatches():
     # Test case 1: Sequences with no mismatches
     seq_a = "ACGT"
