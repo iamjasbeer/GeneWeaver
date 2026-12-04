@@ -51,11 +51,8 @@ def test_cuda_negative_mismatches():
         find_candidates_cuda("ATGCGTAGG", "ATGCGT", -1)
 
 
-@pytest.mark.skipif(
-    is_cuda_available(),
-    reason="Only runs when CUDA GPU is unavailable"
-)
-def test_cuda_unavailable_raises_runtime_error():
+def test_cuda_unavailable_raises_runtime_error(monkeypatch):
+    monkeypatch.setattr("app.cuda_engine.is_cuda_available", lambda: False)
     with pytest.raises(RuntimeError):
         find_candidates_cuda("ATGCGTAGG", "ATGCGT")
 
