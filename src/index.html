@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeneWeaver — CRISPR Alignment &amp; Off-Target Scanner</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="script" href="app.js">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">GW</div>
+        <div>
+          <h1>GeneWeaver</h1>
+          <p class="subtitle">CRISPR Alignment &amp; Off-Target Candidate Scanner</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="status-pill" id="engineStatus">Browser Engine Ready</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="panel controls-panel" aria-label="Scan Configuration">
+        <div class="panel-header">
+          <h2>Input &amp; Parameters</h2>
+          <div class="button-group">
+            <button type="button" class="btn btn-secondary" id="loadSampleBtn">Load sample.fasta</button>
+            <label class="btn btn-secondary file-label" for="fastaFileInput">
+              Upload FASTA
+              <input type="file" id="fastaFileInput" accept=".fasta,.fa,.fna,.txt" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="fastaInput">FASTA Reference Sequences</label>
+            <textarea
+              id="fastaInput"
+              rows="7"
+              spellcheck="false"
+              placeholder=">sequence_1&#10;ATGCGTACGTTAGCTAGCTAGGCTAACGT"
+            ></textarea>
+          </div>
+
+          <div class="field">
+            <label for="guideInput">Guide Sequence (A, T, G, C)</label>
+            <input
+              type="text"
+              id="guideInput"
+              value="ATGCGT"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="e.g. ATGCGT"
+            />
+            <span class="field-hint" id="guideMeta">Length: 6 bp &middot; GC: 50.0%</span>
+          </div>
+
+          <div class="field">
+            <label for="mismatchInput">
+              Max Mismatches: <strong id="mismatchValue">2</strong>
+            </label>
+            <input type="range" id="mismatchInput" min="0" max="5" value="2" />
+            <div class="range-scale">
+              <span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span>
+            </div>
+          </div>
+
+          <div class="field checkbox-field">
+            <label class="toggle">
+              <input type="checkbox" id="pamToggle" />
+              <span class="toggle-track"></span>
+              <span class="toggle-text">Require 3' <code>NGG</code> PAM motif</span>
+            </label>
+            <span class="field-hint">Matches CUDA engine PAM filtering (A/T/G/C + GG)</span>
+          </div>
+        </div>
+
+        <div class="form-footer">
+          <div id="validationMessage" class="alert hidden" role="alert"></div>
+          <div class="action-row">
+            <button type="button" class="btn btn-primary" id="scanBtn">Scan Sequences</button>
+            <button type="button" class="btn btn-ghost" id="clearBtn">Clear</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="summary-grid" aria-label="Scan Summary">
+        <article class="stat-card">
+          <span class="stat-label">Sequences</span>
+          <strong class="stat-value" id="statSequences">0</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Total Bases</span>
+          <strong class="stat-value" id="statBases">0 bp</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Avg GC Content</span>
+          <strong class="stat-value" id="statGc">0.0%</strong>
+        </article>
+        <article class="stat-card accent-card">
+          <span class="stat-label">Candidates Found</span>
+          <strong class="stat-value" id="statCandidates">0</strong>
+        </article>
+      </section>
+
+      <section class="panel results-panel" aria-label="Alignment Results">
+        <div class="panel-header">
+          <h2>Candidate Results</h2>
+          <div class="button-group">
+            <button type="button" class="btn btn-secondary" id="exportJsonBtn" disabled>Export JSON</button>
+            <button type="button" class="btn btn-secondary" id="exportCsvBtn" disabled>Export CSV</button>
+          </div>
+        </div>
+
+        <div id="resultsContainer" class="results-list">
+          <div class="empty-state">
+            Load a FASTA sequence and click <strong>Scan Sequences</strong> to detect candidate alignments.
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
