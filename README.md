@@ -1,181 +1,131 @@
-# GeneWeaver : GPU-Accelerated CRISPR Alignment Engine
-**GeneWeaver** is a Python-based bioinformatics project designed to identify DNA sequence matches and potential CRISPR off-target candidates. It uses a modular architecture with a CPU-based alignment engine, optional NVIDIA CUDA GPU acceleration, and distributed FASTA record processing with Dask.
+# GeneWeaver: GPU-Accelerated CRISPR Alignment & Off-Target Scanner
 
-The project focuses on sequence parsing, DNA validation, mismatch calculation, PAM checking, and scalable genomic sequence scanning.
+**GeneWeaver** is a full-stack Python & web bioinformatics platform for identifying DNA sequence matches and CRISPR off-target candidates. It combines unified CPU, NVIDIA CUDA GPU, and distributed Dask scanning engines with a CLI, a benchmarking suite, and a connected browser dashboard (`src/`).
 
-## 🚀 Features
+## Features
 
-- **FASTA Parsing:** Read and normalize genomic DNA sequences using Biopython (`app/parser.py`).
-- **DNA Validation & Utilities:** Normalize sequences, validate bases (`A`, `T`, `G`, `C`, and optionally `N`), and calculate GC content (`app/dna.py`).
-- **Mismatch Scoring:** Count base differences between equal-length guide and target DNA sequences (`app/scoring.py`).
-- **CPU Alignment Engine:** Scan reference sequences using a sliding-window algorithm and validate `NGG` PAM motifs (`app/cpu_engine.py`).
-- **GPU Acceleration (Numba CUDA):** Parallelize sliding-window matching and `NGG` PAM filtering on NVIDIA GPUs, with automatic CPU fallback via `find_candidates_auto` (`app/cuda_engine.py`).
-- **Distributed Processing (Dask):** Distribute FASTA record scanning across local Dask worker processes (`app/dash_engine.py`).
-- **Automated Testing:** Unit tests for all modules using Pytest (`tests/`).
+- **FASTA Parsing (`app/parser.py`):** Parse FASTA files (`parse_fasta`) or raw FASTA text (`parse_fasta_text`) using Biopython.
+- **DNA Utilities (`app/dna.py`):** Normalize sequences, validate bases (`A`, `T`, `G`, `C`, and optional `N`), compute GC content, base composition, and reverse complements.
+- **Unified Off-Target Scoring (`app/scoring.py`):** Calculate mismatch counts, exact mismatch positions, and position-weighted CRISPR specificity scores (0-100%) factoring in 3' PAM-proximal seed penalties and `NGG` PAM validity.
+- **Unified Alignment Engines (`app/cpu_engine.py`, `app/cuda_engine.py`, `app/dash_engine.py`):** Consistent candidate schema across CPU sliding-window, Numba CUDA GPU, and Dask distributed scanning, with optional `NGG` PAM filtering and dual-strand (`+/-`) scanning.
+- **Pipeline & Export (`app/scanner.py`):** High-level scanning orchestration (`scan_fasta_file`, `scan_fasta_text`, `scan_records`) with formatted text, JSON, and CSV exports.
+- **Web Server & Connected UI (`app/server.py`, `src/`):** Built-in Python HTTP + JSON API server (`/api/health`, `/api/sample`, `/api/scan`, `/api/benchmark`) paired with an interactive dark-mode web dashboard (with standalone browser fallback when opened directly).
+- **Performance Benchmarking (`app/benchmark.py`):** Compare CPU, CUDA GPU, and Dask throughput (`bp/sec` and speedup) on synthetic genomic workloads.
+- **CLI & Interactive Wizard (`main.py`):** Run scans, launch the web server, execute benchmarks, or use the interactive text wizard.
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 | Technology | Purpose |
 |---|---|
-| Python | Core programming language |
+| Python | Core engine, CLI, and HTTP/JSON API server |
 | Biopython | FASTA sequence parsing |
 | NumPy | Numerical computing & byte-array encoding |
 | Numba CUDA | Optional NVIDIA GPU acceleration |
 | Dask (`dask[distributed]`) | Optional distributed FASTA scanning |
-| Pytest | Unit testing |
+| HTML / CSS / Vanilla JS | Interactive web dashboard (`src/`) |
+| Pytest | Automated unit and integration testing |
 
-## 📁 Project Structure
+## Project Structure
 
 ```text
 GeneWeaver/
-│
 ├── app/
+│   ├── __init__.py
+│   ├── benchmark.py
 │   ├── cpu_engine.py
 │   ├── cuda_engine.py
 │   ├── dash_engine.py
 │   ├── dna.py
 │   ├── parser.py
-│   └── scoring.py
-│
+│   ├── scanner.py
+│   ├── scoring.py
+│   └── server.py
 ├── data/
 │   └── sample.fasta
-│
+├── src/
+│   ├── app.js
+│   ├── index.html
+│   └── styles.css
 ├── tests/
+│   ├── test_benchmark.py
+│   ├── test_cli.py
 │   ├── test_cpu_engine.py
 │   ├── test_cuda_engine.py
 │   ├── test_dash_engine.py
 │   ├── test_dna.py
 │   ├── test_parser.py
-│   └── test_scoring.py
-│
+│   ├── test_scanner.py
+│   ├── test_scoring.py
+│   └── test_server.py
 ├── main.py
 ├── pytest.ini
 ├── requirements.txt
-├── README.md
-└── .gitignore
+└── README.md
 ```
 
-## ⚙️ Installation
+## Installation
 
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/iamjasbeer/GeneWeaver.git
-cd GeneWeaver
-```
-
-### 2. Create a virtual environment
-
-Windows PowerShell:
+1. Create and activate a virtual environment (Windows PowerShell):
 
 ```powershell
 python -m venv geneweaver_env
 .\geneweaver_env\Scripts\Activate.ps1
 ```
 
-### 3. Install dependencies
+2. Install dependencies:
 
 ```bash
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-> **Note:** `numba-cuda[cu13]` requires an NVIDIA GPU, NVIDIA driver, and CUDA runtime to execute GPU kernels. When no CUDA GPU is available, `find_candidates_auto` automatically falls back to the CPU engine.
+> **Note:** `numba-cuda[cu13]` requires an NVIDIA GPU, NVIDIA driver, and CUDA runtime to execute GPU kernels. When no CUDA GPU is available, `auto` mode automatically uses the CPU engine.
 
-## 🧪 Usage
+## Usage
 
-### Run the CLI scanner
+### Launch the Web Dashboard
 
-Scan `data/sample.fasta` using automatic GPU/CPU backend selection:
+Start the Python API server and open `http://127.0.0.1:8000`:
+
+```bash
+python main.py serve --open
+```
+
+### Run CLI Scans
+
+Default scan on `data/sample.fasta`:
 
 ```bash
 python main.py
 ```
 
-### Parse a FASTA file
+Custom scan with PAM filtering, dual-strand scanning, and JSON/CSV export:
 
-```python
-from app.parser import parse_fasta
-
-records = parse_fasta("data/sample.fasta")
-
-for record in records:
-    print(record["id"])
-    print(record["sequence"])
+```bash
+python main.py scan --fasta data/sample.fasta --guide ATGCGT --max-mismatches 2 --require-pam --both-strands --backend auto --format json --output results.json
 ```
 
-### Calculate DNA mismatches
+Interactive text-based wizard:
 
-```python
-from app.scoring import count_mismatches
-
-guide = "ATGCGT"
-target = "ATGCTT"
-
-mismatches = count_mismatches(guide, target)
-
-print("Mismatches:", mismatches)
+```bash
+python main.py interactive
 ```
 
-### Find matching DNA candidates (CPU / Auto GPU)
+### Run Performance Benchmarks
 
-```python
-from app.cpu_engine import find_candidates
-from app.cuda_engine import find_candidates_auto
-
-reference = "ATGCGTAGGTTAGC"
-guide = "ATGCGT"
-
-# CPU sliding-window scan
-cpu_candidates = find_candidates(reference, guide, max_mismatches=2)
-
-# Automatic CUDA GPU scan (checks NGG PAM) with CPU fallback
-auto_candidates = find_candidates_auto(reference, guide, max_mismatches=2)
-
-for candidate in auto_candidates:
-    print(candidate)
+```bash
+python main.py benchmark --records 4 --length 10000
 ```
 
-### Distributed FASTA scanning with Dask
-
-```python
-from app.parser import parse_fasta
-from app.dash_engine import scan_fasta_distributed
-
-records = parse_fasta("data/sample.fasta")
-results = scan_fasta_distributed(records, guide="ATGCGT", max_mismatches=2, n_workers=2)
-
-for item in results:
-    print(item["sequence_id"], len(item["candidates"]))
-```
-
-## 🧬 How It Works
-
-GeneWeaver uses a sliding-window approach to scan reference DNA sequences:
-
-1. Load and normalize DNA sequences from a FASTA file.
-2. Slide a window of the guide length across each reference sequence.
-3. Count mismatches for each window (on CPU, across Dask workers per FASTA record, or in parallel across GPU threads via Numba CUDA).
-4. In the CUDA engine, validate the adjacent 3-base `NGG` PAM motif and compute a candidate score.
-5. Return candidate regions within the specified mismatch threshold.
-
-## 🧪 Run Tests
-
-Execute the full test suite (configured via `pytest.ini`):
+## Run Tests
 
 ```bash
 python -m pytest -v
 ```
 
-Run a specific test file:
+> **Note:** Hardware-dependent CUDA tests in `tests/test_cuda_engine.py` are skipped automatically when no CUDA GPU is detected. Dask `LocalCluster` tests require permission to create local loopback sockets/worker processes.
 
-```bash
-python -m pytest tests/test_dna.py -v
-```
-
-> **Note:** Hardware-dependent CUDA tests in `tests/test_cuda_engine.py` are automatically skipped if no CUDA-capable GPU is detected.
-
-## 🗺️ Development Roadmap
+## Development Roadmap
 
 - [x] DNA sequence utilities
 - [x] FASTA parsing
@@ -183,21 +133,14 @@ python -m pytest tests/test_dna.py -v
 - [x] CPU-based sequence matching
 - [x] GPU acceleration using Numba CUDA (with automatic CPU fallback)
 - [x] Distributed sequence processing using Dask
-- [ ] Unified CRISPR PAM filtering and off-target scoring across CPU & GPU engines
-- [ ] Text-based / interactive CLI options
-- [ ] Performance benchmarking
+- [x] Unified CRISPR PAM filtering and off-target scoring across CPU & GPU engines
+- [x] Text-based / interactive CLI options and full-stack web dashboard
+- [x] Performance benchmarking
 
-## 🎯 Project Objective
-
-The long-term objective of GeneWeaver is to build a modular and performance-focused CRISPR alignment engine capable of processing large genomic sequences using CPU, GPU, and distributed computing techniques.
-
-## ⚠️ Disclaimer
+## Disclaimer
 
 GeneWeaver is an educational bioinformatics project and is not intended for clinical, diagnostic, or therapeutic use. Candidate matches and scores should not be interpreted as experimentally validated biological predictions.
 
-## 👨‍💻 Author
+## Author
 
-**Jasbeer Singh**
-
-GitHub: [iamjasbeer](https://github.com/iamjasbeer)
-
+**Jasbeer Singh** — GitHub: [iamjasbeer](https://github.com/iamjasbeer)

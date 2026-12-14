@@ -4,8 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GeneWeaver — CRISPR Alignment &amp; Off-Target Scanner</title>
-  <link rel="stylesheet" href="styles.css">
-  <link rel="script" href="app.js">
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -18,7 +17,7 @@
         </div>
       </div>
       <div class="header-actions">
-        <span class="status-pill" id="engineStatus">Browser Engine Ready</span>
+        <span class="status-pill" id="engineStatus">Checking Engine...</span>
       </div>
     </header>
 
@@ -69,13 +68,33 @@
             </div>
           </div>
 
+          <div class="field">
+            <label for="backendSelect">Execution Backend</label>
+            <select id="backendSelect">
+              <option value="auto">Auto (CUDA GPU &rarr; CPU)</option>
+              <option value="cpu">CPU Sliding Window</option>
+              <option value="cuda">NVIDIA CUDA GPU</option>
+              <option value="dask">Dask Distributed</option>
+            </select>
+            <span class="field-hint" id="backendHint">Selects fastest available engine</span>
+          </div>
+
           <div class="field checkbox-field">
             <label class="toggle">
               <input type="checkbox" id="pamToggle" />
               <span class="toggle-track"></span>
               <span class="toggle-text">Require 3' <code>NGG</code> PAM motif</span>
             </label>
-            <span class="field-hint">Matches CUDA engine PAM filtering (A/T/G/C + GG)</span>
+            <span class="field-hint">Unified PAM filter across CPU, CUDA, and Dask</span>
+          </div>
+
+          <div class="field checkbox-field">
+            <label class="toggle">
+              <input type="checkbox" id="strandToggle" />
+              <span class="toggle-track"></span>
+              <span class="toggle-text">Scan both strands (<code>+/-</code>)</span>
+            </label>
+            <span class="field-hint">Includes reverse-complement off-target sites</span>
           </div>
         </div>
 
@@ -104,13 +123,24 @@
         <article class="stat-card accent-card">
           <span class="stat-label">Candidates Found</span>
           <strong class="stat-value" id="statCandidates">0</strong>
+          <span class="field-hint" id="statRuntime">Ready</span>
         </article>
       </section>
 
       <section class="panel results-panel" aria-label="Alignment Results">
         <div class="panel-header">
-          <h2>Candidate Results</h2>
+          <div>
+            <h2>Candidate Results</h2>
+            <span class="field-hint" id="resultsMeta">Showing all records</span>
+          </div>
           <div class="button-group">
+            <input
+              type="search"
+              id="resultsFilter"
+              class="search-input"
+              placeholder="Filter by record, PAM, or strand..."
+              aria-label="Filter candidate results"
+            />
             <button type="button" class="btn btn-secondary" id="exportJsonBtn" disabled>Export JSON</button>
             <button type="button" class="btn btn-secondary" id="exportCsvBtn" disabled>Export CSV</button>
           </div>
@@ -119,6 +149,32 @@
         <div id="resultsContainer" class="results-list">
           <div class="empty-state">
             Load a FASTA sequence and click <strong>Scan Sequences</strong> to detect candidate alignments.
+          </div>
+        </div>
+      </section>
+
+      <section class="panel benchmark-panel" aria-label="Engine Benchmark">
+        <div class="panel-header">
+          <div>
+            <h2>Engine Benchmark</h2>
+            <span class="field-hint">Measure synthetic genomic scanning throughput across available engines</span>
+          </div>
+          <div class="button-group benchmark-controls">
+            <label class="inline-control">
+              Records
+              <input type="number" id="benchRecords" min="1" max="20" value="4" />
+            </label>
+            <label class="inline-control">
+              Length (bp)
+              <input type="number" id="benchLength" min="100" max="100000" step="500" value="10000" />
+            </label>
+            <button type="button" class="btn btn-secondary" id="runBenchmarkBtn">Run Benchmark</button>
+          </div>
+        </div>
+
+        <div id="benchmarkResults" class="benchmark-grid">
+          <div class="empty-state">
+            Click <strong>Run Benchmark</strong> to compare scanning throughput.
           </div>
         </div>
       </section>

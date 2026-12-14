@@ -7,15 +7,20 @@ ATGCGTTCGTTAGCTAGCTAGGCTAACGT`;
 
 const VALID_BASES_WITH_N = new Set(["A", "T", "G", "C", "N"]);
 const VALID_BASES_STRICT = new Set(["A", "T", "G", "C"]);
+const COMPLEMENT_MAP = { A: "T", T: "A", G: "C", C: "G", N: "N" };
 
 const elements = {
+  engineStatus: document.getElementById("engineStatus"),
   fastaInput: document.getElementById("fastaInput"),
   fastaFileInput: document.getElementById("fastaFileInput"),
   guideInput: document.getElementById("guideInput"),
   guideMeta: document.getElementById("guideMeta"),
   mismatchInput: document.getElementById("mismatchInput"),
   mismatchValue: document.getElementById("mismatchValue"),
+  backendSelect: document.getElementById("backendSelect"),
+  backendHint: document.getElementById("backendHint"),
   pamToggle: document.getElementById("pamToggle"),
+  strandToggle: document.getElementById("strandToggle"),
   loadSampleBtn: document.getElementById("loadSampleBtn"),
   scanBtn: document.getElementById("scanBtn"),
   clearBtn: document.getElementById("clearBtn"),
@@ -26,21 +31,23 @@ const elements = {
   statBases: document.getElementById("statBases"),
   statGc: document.getElementById("statGc"),
   statCandidates: document.getElementById("statCandidates"),
+  statRuntime: document.getElementById("statRuntime"),
+  resultsMeta: document.getElementById("resultsMeta"),
+  resultsFilter: document.getElementById("resultsFilter"),
   resultsContainer: document.getElementById("resultsContainer"),
+  benchRecords: document.getElementById("benchRecords"),
+  benchLength: document.getElementById("benchLength"),
+  runBenchmarkBtn: document.getElementById("runBenchmarkBtn"),
+  benchmarkResults: document.getElementById("benchmarkResults"),
 };
 
 let lastScanReport = null;
+let serverHealth = null;
 
-/**
- * Remove whitespace and convert a DNA sequence to uppercase.
- */
 function normalizeSequence(sequence) {
   return sequence.replace(/\s+/g, "").toUpperCase();
 }
 
-/**
- * Validate whether a DNA sequence contains only valid bases.
- */
 function validateDna(sequence, allowN = true) {
   const normalized = normalizeSequence(sequence);
   if (!normalized) return false;
@@ -51,9 +58,6 @@ function validateDna(sequence, allowN = true) {
   return true;
 }
 
-/**
- * Compute GC percentage for a DNA sequence.
- */
 function gcContent(sequence) {
   const normalized = normalizeSequence(sequence);
   if (!normalized) return 0;
@@ -64,9 +68,16 @@ function gcContent(sequence) {
   return (gc / normalized.length) * 100;
 }
 
-/**
- * Parse FASTA formatted text into { id, description, sequence } records.
- */
+function reverseComplement(sequence) {
+  const normalized = normalizeSequence(sequence);
+  let out = "";
+  for (let i = normalized.length - 1; i >= 0; i -= 1) {
+    const b = normalized[i];
+    out += COMPLEMENT_MAP[b] || b;
+  }
+  return out;
+}
+
 function parseFasta(text) {
   const lines = text.split(/\r?\n/);
   const records = [];
@@ -77,9 +88,7 @@ function parseFasta(text) {
     if (!line) continue;
 
     if (line.startsWith(">")) {
-      if (current) {
-        records.push(current);
-      }
+      if (current) records.push(current);
       const header = line.slice(1).trim();
       const [id, ...rest] = header.split(/\s+/);
       current = {
@@ -89,89 +98,139 @@ function parseFasta(text) {
       };
     } else {
       if (!current) {
-        current = {
-          id: "sequence_1",
-          description: "Raw sequence",
-          sequence: "",
-        };
+        current = { id: "sequence_1", description: "Raw sequence", sequence: "" };
       }
       current.sequence += normalizeSequence(line);
     }
   }
 
-  if (current) {
-    records.push(current);
-  }
-
+  if (current) records.push(current);
   return records;
 }
 
-/**
- * Count base mismatches between two equal-length DNA strings.
- */
-function countMismatches(seqA, seqB) {
-  if (seqA.length !== seqB.length) {
-    throw new Error("Sequences must have equal length.");
-  }
-  let mismatches = 0;
-  for (let i = 0; i < seqA.length; i += 1) {
-    if (seqA[i] !== seqB[i]) {
-      mismatches += 1;
-    }
-  }
-  return mismatches;
-}
-
-/**
- * Check whether a 3-base PAM matches NGG (N in A/T/G/C).
- */
 function hasValidPam(pam) {
   if (!pam || pam.length !== 3) return false;
   const upper = pam.toUpperCase();
   return VALID_BASES_STRICT.has(upper[0]) && upper.slice(1) === "GG";
 }
 
-/**
- * Sliding-window CRISPR candidate scanner matching GeneWeaver's CPU/CUDA semantics.
- */
-function findCandidates(sequence, guide, maxMismatches = 2, requirePam = false) {
+function computeSpecificityScore(guide, target, pamValid) {
+  let totalWeight = 0;
+  let penaltyWeight = 0;
+  for (let i = 0; i < guide.length; i += 1) {
+    const w = 1.0 + 1.5 * ((i + 1) / guide.length);
+    totalWeight += w;
+    if (guide[i] !== target[i]) {
+      penaltyWeight += w;
+    }
+  }
+  let score = totalWeight > 0 ? Math.max(0, 100 * (1 - penaltyWeight / totalWeight)) : 0;
+  if (pamValid === false) {
+    score *= 0.65;
+  }
+  return Number(score.toFixed(2));
+}
+
+function findCandidatesLocalSingle(sequence, guide, maxMismatches = 2, requirePam = false, strand = "+") {
   const ref = normalizeSequence(sequence);
   const g = normalizeSequence(guide);
-
-  if (!g) {
-    throw new Error("Guide sequence cannot be empty.");
-  }
-  if (maxMismatches < 0) {
-    throw new Error("Maximum mismatches cannot be negative.");
-  }
+  const limit = requirePam ? ref.length - g.length - 2 : ref.length - g.length + 1;
+  if (limit <= 0) return [];
 
   const candidates = [];
-  const limit = requirePam ? ref.length - g.length - 2 : ref.length - g.length + 1;
-
   for (let start = 0; start < limit; start += 1) {
     const end = start + g.length;
     const target = ref.slice(start, end);
     const pam = end + 3 <= ref.length ? ref.slice(end, end + 3) : "";
-    const mismatches = countMismatches(g, target);
+    const pamValid = hasValidPam(pam);
+    if (requirePam && !pamValid) continue;
 
+    const mismatchPositions = [];
+    for (let i = 0; i < g.length; i += 1) {
+      if (g[i] !== target[i]) mismatchPositions.push(i);
+    }
+    const mismatches = mismatchPositions.length;
     if (mismatches <= maxMismatches) {
-      const pamValid = hasValidPam(pam);
-      if (requirePam && !pamValid) {
-        continue;
-      }
       candidates.push({
         start,
         end,
+        strand,
         sequence: target,
         pam: pam || null,
-        pamValid,
+        pam_valid: pamValid,
         mismatches,
+        mismatch_positions: mismatchPositions,
         score: g.length - mismatches,
+        specificity_score: computeSpecificityScore(g, target, pamValid),
       });
     }
   }
-
   return candidates;
+}
+
+function findCandidatesLocal(sequence, guide, maxMismatches = 2, requirePam = false, scanBothStrands = false) {
+  const fwd = findCandidatesLocalSingle(sequence, guide, maxMismatches, requirePam, "+");
+  if (!scanBothStrands) return fwd;
+
+  const seqLen = normalizeSequence(sequence).length;
+  const rcHits = findCandidatesLocalSingle(reverseComplement(sequence), guide, maxMismatches, requirePam, "-");
+  const rev = rcHits.map((hit) => ({
+    ...hit,
+    start: seqLen - hit.end,
+    end: seqLen - hit.start,
+  }));
+  return [...fwd, ...rev].sort((a, b) => a.start - b.start || (a.strand === "+" ? -1 : 1));
+}
+
+function runLocalScan(fastaText, guide, maxMismatches, requirePam, scanBothStrands) {
+  const t0 = performance.now();
+  const parsed = parseFasta(fastaText);
+  if (parsed.length === 0) {
+    throw new Error("No valid sequences were found in the FASTA input.");
+  }
+
+  let totalBases = 0;
+  let gcWeighted = 0;
+  let totalCandidates = 0;
+
+  const records = parsed.map((rec) => {
+    const isValid = validateDna(rec.sequence, true);
+    const gc = Number(gcContent(rec.sequence).toFixed(2));
+    const candidates = rec.sequence
+      ? findCandidatesLocal(rec.sequence, guide, maxMismatches, requirePam, scanBothStrands)
+      : [];
+
+    totalBases += rec.sequence.length;
+    gcWeighted += gc * rec.sequence.length;
+    totalCandidates += candidates.length;
+
+    return {
+      ...rec,
+      length: rec.sequence.length,
+      is_valid: isValid,
+      gc,
+      candidates,
+    };
+  });
+
+  const durationMs = Number((performance.now() - t0).toFixed(3));
+  return {
+    guide,
+    guide_length: guide.length,
+    guide_gc: Number(gcContent(guide).toFixed(2)),
+    max_mismatches: maxMismatches,
+    require_pam: requirePam,
+    scan_both_strands: scanBothStrands,
+    backend: "browser-js",
+    totals: {
+      sequences: records.length,
+      bases: totalBases,
+      avg_gc: totalBases > 0 ? Number((gcWeighted / totalBases).toFixed(2)) : 0,
+      candidates: totalCandidates,
+      duration_ms: durationMs,
+    },
+    records,
+  };
 }
 
 function showValidationError(message) {
@@ -232,25 +291,65 @@ function updateGuideMeta() {
 }
 
 function renderReport(report) {
-  const { records, guide, totals } = report;
+  const { records, guide, totals, backend } = report;
+  const filterText = (elements.resultsFilter.value || "").trim().toLowerCase();
 
   elements.statSequences.textContent = String(totals.sequences);
   elements.statBases.textContent = `${totals.bases} bp`;
-  elements.statGc.textContent = `${totals.avgGc.toFixed(1)}%`;
+  elements.statGc.textContent = `${Number(totals.avg_gc).toFixed(1)}%`;
   elements.statCandidates.textContent = String(totals.candidates);
+  elements.statRuntime.textContent = backend
+    ? `${backend.toUpperCase()} · ${Number(totals.duration_ms || 0).toFixed(2)} ms`
+    : "Ready";
 
   elements.exportJsonBtn.disabled = records.length === 0;
   elements.exportCsvBtn.disabled = totals.candidates === 0;
 
   if (records.length === 0) {
+    elements.resultsMeta.textContent = "Showing all records";
     elements.resultsContainer.innerHTML =
       '<div class="empty-state">No FASTA records found. Paste FASTA input or load <strong>sample.fasta</strong>.</div>';
     return;
   }
 
-  elements.resultsContainer.innerHTML = records
+  const filteredRecords = records
     .map((item) => {
-      const validBadge = item.isValid
+      if (!filterText) return item;
+      const recordMatch =
+        item.id.toLowerCase().includes(filterText) ||
+        (item.description || "").toLowerCase().includes(filterText);
+      const matchingCandidates = item.candidates.filter((c) => {
+        const pamStr = (c.pam || "").toLowerCase();
+        return (
+          recordMatch ||
+          c.sequence.toLowerCase().includes(filterText) ||
+          pamStr.includes(filterText) ||
+          (c.strand || "+").includes(filterText)
+        );
+      });
+      if (!recordMatch && matchingCandidates.length === 0) {
+        return null;
+      }
+      return {
+        ...item,
+        candidates: recordMatch ? item.candidates : matchingCandidates,
+      };
+    })
+    .filter(Boolean);
+
+  elements.resultsMeta.textContent = filterText
+    ? `Showing ${filteredRecords.length} of ${records.length} record(s) matching "${filterText}"`
+    : `Showing ${records.length} record(s)`;
+
+  if (filteredRecords.length === 0) {
+    elements.resultsContainer.innerHTML =
+      '<div class="empty-state">No records or candidate hits match your current filter.</div>';
+    return;
+  }
+
+  elements.resultsContainer.innerHTML = filteredRecords
+    .map((item) => {
+      const validBadge = item.is_valid
         ? '<span class="badge badge-valid">Valid DNA</span>'
         : '<span class="badge badge-invalid">Invalid Bases</span>';
 
@@ -260,29 +359,40 @@ function renderReport(report) {
             <table>
               <thead>
                 <tr>
+                  <th>Strand</th>
                   <th>Start</th>
                   <th>End</th>
                   <th>Window</th>
                   <th>3' PAM</th>
                   <th>Mismatches</th>
                   <th>Score</th>
+                  <th>Specificity</th>
                 </tr>
               </thead>
               <tbody>
                 ${item.candidates
-                  .map(
-                    (c) => `
+                  .map((c) => {
+                    const strand = c.strand || "+";
+                    const spec = Number(c.specificity_score ?? 100);
+                    return `
                     <tr>
+                      <td><span class="strand-badge ${strand === "-" ? "strand-rev" : ""}">${escapeHtml(strand)}</span></td>
                       <td>${c.start}</td>
                       <td>${c.end}</td>
                       <td class="mono">${renderColoredSequence(c.sequence, guide)}</td>
-                      <td class="mono ${c.pamValid ? "pam-valid" : "pam-none"}">
-                        ${c.pam ? `${escapeHtml(c.pam)}${c.pamValid ? " (NGG)" : ""}` : "—"}
+                      <td class="mono ${c.pam_valid ? "pam-valid" : "pam-none"}">
+                        ${c.pam ? `${escapeHtml(c.pam)}${c.pam_valid ? " (NGG)" : ""}` : "—"}
                       </td>
                       <td>${c.mismatches}</td>
                       <td>${c.score}</td>
-                    </tr>`
-                  )
+                      <td>
+                        <div class="spec-meter">
+                          <div class="spec-bar"><div class="spec-bar-fill" style="width:${Math.min(100, Math.max(0, spec))}%"></div></div>
+                          <span>${spec.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                    </tr>`;
+                  })
                   .join("")}
               </tbody>
             </table>
@@ -299,7 +409,7 @@ function renderReport(report) {
             <div class="badges">
               ${validBadge}
               <span class="badge">${item.sequence.length} bp</span>
-              <span class="badge">GC ${item.gc.toFixed(1)}%</span>
+              <span class="badge">GC ${Number(item.gc).toFixed(1)}%</span>
               <span class="badge">${item.candidates.length} match(es)</span>
             </div>
           </div>
@@ -312,13 +422,50 @@ function renderReport(report) {
     .join("");
 }
 
-function runScan() {
+async function detectServerHealth() {
+  if (window.location.protocol === "file:") {
+    setOfflineMode("Browser Engine Ready (Offline Mode)");
+    return;
+  }
+
+  try {
+    const response = await fetch("/api/health", { cache: "no-store" });
+    if (!response.ok) throw new Error("Health check failed");
+    serverHealth = await response.json();
+
+    const capabilities = [
+      serverHealth.cuda_available ? "CUDA Ready" : "CPU Ready",
+      serverHealth.dask_available ? "Dask Ready" : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    elements.engineStatus.textContent = `Python API Connected (${capabilities})`;
+    elements.engineStatus.classList.remove("status-offline");
+    elements.backendHint.textContent = serverHealth.cuda_available
+      ? "NVIDIA CUDA GPU detected"
+      : "CUDA unavailable; Auto routes to CPU engine";
+  } catch {
+    setOfflineMode("Browser Engine Ready (Offline Mode)");
+  }
+}
+
+function setOfflineMode(label) {
+  serverHealth = null;
+  elements.engineStatus.textContent = label;
+  elements.engineStatus.classList.add("status-offline");
+  elements.backendHint.textContent = "Running in standalone browser mode (start `python main.py serve` for Python/CUDA/Dask)";
+}
+
+async function runScan() {
   clearValidationError();
 
   const fastaText = elements.fastaInput.value.trim();
   const guide = normalizeSequence(elements.guideInput.value);
   const maxMismatches = Number(elements.mismatchInput.value);
   const requirePam = elements.pamToggle.checked;
+  const scanBothStrands = elements.strandToggle.checked;
+  const backend = elements.backendSelect.value;
 
   if (!fastaText) {
     showValidationError("Please enter or upload at least one FASTA sequence.");
@@ -335,49 +482,124 @@ function runScan() {
     return;
   }
 
-  const parsedRecords = parseFasta(fastaText);
-  if (parsedRecords.length === 0) {
-    showValidationError("No valid sequences were found in the FASTA input.");
-    return;
+  elements.scanBtn.disabled = true;
+  try {
+    if (serverHealth) {
+      const response = await fetch("/api/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fasta: fastaText,
+          guide,
+          max_mismatches: maxMismatches,
+          require_pam: requirePam,
+          scan_both_strands: scanBothStrands,
+          backend,
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        showValidationError(payload.error || "Scan request failed.");
+        return;
+      }
+      lastScanReport = payload;
+    } else {
+      lastScanReport = runLocalScan(fastaText, guide, maxMismatches, requirePam, scanBothStrands);
+    }
+
+    renderReport(lastScanReport);
+  } catch (err) {
+    showValidationError(err.message || "Unexpected error while scanning.");
+  } finally {
+    elements.scanBtn.disabled = false;
   }
+}
 
-  let totalBases = 0;
-  let gcWeightedSum = 0;
-  let totalCandidates = 0;
+function renderBenchmarkReport(report) {
+  const { config, results } = report;
+  const maxTp = Math.max(
+    1,
+    ...results.map((r) => Number(r.throughput_bp_per_sec || 0))
+  );
 
-  const analyzed = parsedRecords.map((rec) => {
-    const isValid = validateDna(rec.sequence, true);
-    const gc = gcContent(rec.sequence);
-    const candidates = rec.sequence
-      ? findCandidates(rec.sequence, guide, maxMismatches, requirePam)
-      : [];
+  elements.benchmarkResults.innerHTML = results
+    .map((row) => {
+      const tp = row.throughput_bp_per_sec || 0;
+      const pct = row.status === "completed" ? Math.max(4, Math.round((tp / maxTp) * 100)) : 0;
+      const detail =
+        row.status === "completed"
+          ? `${row.duration_ms.toFixed(2)} ms · ${Number(row.throughput_bp_per_sec).toLocaleString()} bp/s · ${row.candidates_found} hits${row.speedup_vs_cpu ? ` · ${row.speedup_vs_cpu}x` : ""}`
+          : `${row.status.toUpperCase()}${row.reason ? ` — ${row.reason}` : ""}`;
 
-    totalBases += rec.sequence.length;
-    gcWeightedSum += gc * rec.sequence.length;
-    totalCandidates += candidates.length;
+      return `
+        <div class="bench-row">
+          <div class="bench-row-head">
+            <strong>${escapeHtml(row.backend.toUpperCase())}</strong>
+            <span class="field-hint">${escapeHtml(detail)}</span>
+          </div>
+          <div class="bench-track">
+            <div class="bench-fill" style="width:${pct}%"></div>
+          </div>
+        </div>`;
+    })
+    .join("") + `<span class="field-hint">Workload: ${config.num_records} record(s) × ${config.sequence_length} bp (${config.total_bases.toLocaleString()} total bp)</span>`;
+}
 
-    return {
-      ...rec,
-      isValid,
-      gc,
-      candidates,
-    };
-  });
+async function runBenchmark() {
+  const numRecords = Math.max(1, Math.min(20, Number(elements.benchRecords.value) || 4));
+  const sequenceLength = Math.max(100, Math.min(100000, Number(elements.benchLength.value) || 10000));
+  const guide = normalizeSequence(elements.guideInput.value) || "ATGCGT";
 
-  lastScanReport = {
-    guide,
-    maxMismatches,
-    requirePam,
-    totals: {
-      sequences: analyzed.length,
-      bases: totalBases,
-      avgGc: totalBases > 0 ? gcWeightedSum / totalBases : 0,
-      candidates: totalCandidates,
-    },
-    records: analyzed,
-  };
+  elements.runBenchmarkBtn.disabled = true;
+  elements.benchmarkResults.innerHTML = '<div class="empty-state">Running benchmark...</div>';
 
-  renderReport(lastScanReport);
+  try {
+    if (serverHealth) {
+      const response = await fetch("/api/benchmark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          num_records: numRecords,
+          sequence_length: sequenceLength,
+          guide,
+          max_mismatches: Number(elements.mismatchInput.value),
+          require_pam: elements.pamToggle.checked,
+          include_dask: false,
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        elements.benchmarkResults.innerHTML = `<div class="alert">${escapeHtml(payload.error || "Benchmark failed.")}</div>`;
+        return;
+      }
+      renderBenchmarkReport(payload);
+    } else {
+      const bases = ["A", "T", "G", "C"];
+      const seq = Array.from({ length: sequenceLength }, (_, i) => bases[i % 4]).join("");
+      const t0 = performance.now();
+      let hits = 0;
+      for (let i = 0; i < numRecords; i += 1) {
+        hits += findCandidatesLocal(seq, guide, Number(elements.mismatchInput.value), elements.pamToggle.checked, false).length;
+      }
+      const elapsedSec = Math.max((performance.now() - t0) / 1000, 1e-6);
+      const totalBases = numRecords * sequenceLength;
+      renderBenchmarkReport({
+        config: { num_records: numRecords, sequence_length: sequenceLength, total_bases: totalBases },
+        results: [
+          {
+            backend: "browser-js",
+            status: "completed",
+            duration_ms: elapsedSec * 1000,
+            throughput_bp_per_sec: Math.round(totalBases / elapsedSec),
+            candidates_found: hits,
+            speedup_vs_cpu: 1,
+          },
+        ],
+      });
+    }
+  } finally {
+    elements.runBenchmarkBtn.disabled = false;
+  }
 }
 
 function downloadFile(filename, content, mimeType) {
@@ -390,7 +612,20 @@ function downloadFile(filename, content, mimeType) {
   URL.revokeObjectURL(url);
 }
 
-elements.loadSampleBtn.addEventListener("click", () => {
+elements.loadSampleBtn.addEventListener("click", async () => {
+  if (serverHealth) {
+    try {
+      const response = await fetch("/api/sample");
+      if (response.ok) {
+        const data = await response.json();
+        elements.fastaInput.value = data.fasta;
+        runScan();
+        return;
+      }
+    } catch {
+      // Fall back to embedded sample
+    }
+  }
   elements.fastaInput.value = SAMPLE_FASTA;
   runScan();
 });
@@ -398,8 +633,7 @@ elements.loadSampleBtn.addEventListener("click", () => {
 elements.fastaFileInput.addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
-  const text = await file.text();
-  elements.fastaInput.value = text;
+  elements.fastaInput.value = await file.text();
   runScan();
   event.target.value = "";
 });
@@ -410,16 +644,25 @@ elements.mismatchInput.addEventListener("input", () => {
   elements.mismatchValue.textContent = elements.mismatchInput.value;
 });
 
+elements.resultsFilter.addEventListener("input", () => {
+  if (lastScanReport) {
+    renderReport(lastScanReport);
+  }
+});
+
 elements.scanBtn.addEventListener("click", runScan);
+elements.runBenchmarkBtn.addEventListener("click", runBenchmark);
 
 elements.clearBtn.addEventListener("click", () => {
   elements.fastaInput.value = "";
+  elements.resultsFilter.value = "";
   lastScanReport = null;
   clearValidationError();
   renderReport({
     guide: "",
+    backend: "",
     records: [],
-    totals: { sequences: 0, bases: 0, avgGc: 0, candidates: 0 },
+    totals: { sequences: 0, bases: 0, avg_gc: 0, candidates: 0, duration_ms: 0 },
   });
 });
 
@@ -434,19 +677,22 @@ elements.exportJsonBtn.addEventListener("click", () => {
 
 elements.exportCsvBtn.addEventListener("click", () => {
   if (!lastScanReport) return;
-  const rows = ["sequence_id,start,end,window,pam,pam_valid,mismatches,score"];
+  const rows = ["sequence_id,strand,start,end,window,pam,pam_valid,mismatches,mismatch_positions,score,specificity_score"];
   for (const rec of lastScanReport.records) {
     for (const c of rec.candidates) {
       rows.push(
         [
           rec.id,
+          c.strand || "+",
           c.start,
           c.end,
           c.sequence,
           c.pam ?? "",
-          c.pamValid,
+          Boolean(c.pam_valid),
           c.mismatches,
+          (c.mismatch_positions || []).join(";"),
           c.score,
+          c.specificity_score ?? "",
         ].join(",")
       );
     }
@@ -454,7 +700,22 @@ elements.exportCsvBtn.addEventListener("click", () => {
   downloadFile("geneweaver_results.csv", rows.join("\n"), "text/csv");
 });
 
-// Initialize with sample FASTA so the UI is immediately interactive
-elements.fastaInput.value = SAMPLE_FASTA;
-updateGuideMeta();
-runScan();
+async function init() {
+  elements.fastaInput.value = SAMPLE_FASTA;
+  updateGuideMeta();
+  await detectServerHealth();
+  if (serverHealth) {
+    try {
+      const response = await fetch("/api/sample");
+      if (response.ok) {
+        const data = await response.json();
+        elements.fastaInput.value = data.fasta;
+      }
+    } catch {
+      // Keep embedded SAMPLE_FASTA
+    }
+  }
+  await runScan();
+}
+
+init();
