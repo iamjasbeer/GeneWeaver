@@ -141,6 +141,4 @@ python -m pytest -v
 
 GeneWeaver is an educational bioinformatics project and is not intended for clinical, diagnostic, or therapeutic use. Candidate matches and scores should not be interpreted as experimentally validated biological predictions.
 
-## Author
 
-**Jasbeer Singh** — GitHub: [iamjasbeer](https://github.com/iamjasbeer)
